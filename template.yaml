@@ -227,17 +227,6 @@ Resources:
           - Effect: Allow
             Principal: { Federated: !Ref OIDCProvider }
             Action: sts:AssumeRoleWithWebIdentity
-      # For cross-account.yaml, which shows TIP context following a role chain.
-      Policies:
-        - PolicyName: ChainToOtherAccounts
-          PolicyDocument:
-            Version: "2012-10-17"
-            Statement:
-              - Effect: Allow
-                Action: sts:AssumeRole
-                Resource: arn:aws:iam::*:role/agent-creds-cross-account
-                Condition:
-                  StringEquals: { aws:ResourceOrgID: "${aws:PrincipalOrgID}" }
 
   DemoBucket:
     Type: AWS::S3::Bucket

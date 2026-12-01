@@ -4,6 +4,8 @@ A demo of using IAM **trusted identity propagation (TIP)** to tell AWS whether a
 engineer, or an AI agent working for them, is behind each role session. With
 that, CloudTrail can attribute every action to a specific agent conversation,
 and IAM policies can treat agents differently from the people they work for.
+The blog post [Agent attribution via trusted identity propagation](https://awsteele.com/blog/2026/12/01/agent-attribution-via-trusted-identity-propagation.html)
+explains the idea.
 
 ```
  engineer's Mac                                   AWS (us-east-1)
@@ -89,24 +91,6 @@ Then add a profile to `~/.aws/config`, using the stack's outputs:
 region = us-east-1
 credential_process = /Users/you/bin/agent-creds credential-process --idp https://idp.agent-creds.example.com --role-arn arn:aws:iam::111122223333:role/agent-creds-demo
 ```
-
-### Across accounts
-
-TIP context follows role chains to other accounts in the same AWS
-organization. [cross-account.yaml](cross-account.yaml) is a role and bucket for
-a second account; the demo role may assume it, and the bucket applies the same
-`humans-only/` rule to the chained session. Use it with a profile like:
-
-```ini
-[profile lab]
-role_arn = arn:aws:iam::444455556666:role/agent-creds-cross-account
-source_profile = demo
-```
-
-But note that the AWS CLI caches the chained credentials in `~/.aws/cli/cache`
-keyed by the profile, not by who asked, so an agent can be handed credentials
-the engineer obtained (and vice versa). agent-creds keeps the first hop apart;
-the CLI's cache doesn't keep the second hop apart.
 
 ## Reproducible builds
 
