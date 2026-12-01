@@ -36,7 +36,7 @@ aws iam update-open-id-connect-provider --open-id-connect-provider-arn "$(output
   "SubjectSourceKey": "sub",
   "SubjectTypeValue": "user",
   "KeyDefinitionList": [
-    {"SourceKey": "agent"}, {"SourceKey": "agent_session"}, {"SourceKey": "device_serial"}
+    {"SourceKey": "agent"}, {"SourceKey": "agent_session"}, {"SourceKey": "agent_evidence"}, {"SourceKey": "device_serial"}
   ]}'
 
 aws cloudformation describe-stacks --stack-name "$STACK" --query 'Stacks[0].Outputs' --output table

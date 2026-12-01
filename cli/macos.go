@@ -13,10 +13,11 @@ import (
 )
 
 var (
-	security = dlopen("/System/Library/Frameworks/Security.framework/Security")
-	iokit    = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit")
-	_        = dlopen("/System/Library/Frameworks/Foundation.framework/Foundation")
-	_        = dlopen("/System/Library/Frameworks/DeviceCheck.framework/DeviceCheck")
+	security  = dlopen("/System/Library/Frameworks/Security.framework/Security")
+	iokit     = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit")
+	libSystem = dlopen("/usr/lib/libSystem.B.dylib")
+	_         = dlopen("/System/Library/Frameworks/Foundation.framework/Foundation")
+	_         = dlopen("/System/Library/Frameworks/DeviceCheck.framework/DeviceCheck")
 
 	// Security.framework: https://developer.apple.com/documentation/security/seckey
 	secKeyCreateRandomKey            func(attrs objc.ID, err *objc.ID) objc.ID
@@ -32,6 +33,9 @@ var (
 	ioServiceMatching               func(name string) objc.ID
 	ioServiceGetMatchingService     func(port uint32, matching objc.ID) uint32
 	ioRegistryEntryCreateCFProperty func(entry uint32, key objc.ID, allocator uintptr, options uint32) objc.ID
+
+	// libSystem, for our ancestors' executable paths.
+	procPidPath func(pid int32, buf *byte, size uint32) int32
 )
 
 func init() {
@@ -46,6 +50,15 @@ func init() {
 	purego.RegisterLibFunc(&ioServiceMatching, iokit, "IOServiceMatching")
 	purego.RegisterLibFunc(&ioServiceGetMatchingService, iokit, "IOServiceGetMatchingService")
 	purego.RegisterLibFunc(&ioRegistryEntryCreateCFProperty, iokit, "IORegistryEntryCreateCFProperty")
+	purego.RegisterLibFunc(&procPidPath, libSystem, "proc_pidpath")
+}
+
+// executablePath returns the path of process pid's executable, as the kernel
+// reports it, or "" if we can't read it.
+func executablePath(pid int) string {
+	buf := make([]byte, 4096) // PROC_PIDPATHINFO_MAXSIZE
+	n := procPidPath(int32(pid), &buf[0], uint32(len(buf)))
+	return string(buf[:max(n, 0)])
 }
 
 // serialNumber returns the Mac's hardware serial number.

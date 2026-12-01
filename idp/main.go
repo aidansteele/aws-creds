@@ -89,8 +89,11 @@ func (s *server) credentials(w http.ResponseWriter, r *http.Request) {
 		RoleArn      string `json:"roleArn"`
 		Agent        string `json:"agent,omitempty"`        // e.g. "claude-code"; empty when no agent was detected
 		AgentSession string `json:"agentSession,omitempty"` // the agent's thread or session ID, if it exposes one
+		// How the CLI knew: "env" (agent env vars), "process-path" (an ancestor's
+		// executable) or "process-name" (an ancestor's name; the weakest).
+		AgentEvidence string `json:"agentEvidence,omitempty"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !validClaim(req.Agent) || !validClaim(req.AgentSession) {
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !validClaim(req.Agent) || !validClaim(req.AgentSession) || !validClaim(req.AgentEvidence) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
@@ -117,6 +120,9 @@ func (s *server) credentials(w http.ResponseWriter, r *http.Request) {
 	if req.AgentSession != "" {
 		claims["agent_session"] = req.AgentSession
 	}
+	if req.AgentEvidence != "" {
+		claims["agent_evidence"] = req.AgentEvidence
+	}
 	token, err := s.sign(r.Context(), claims)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -138,7 +144,7 @@ func (s *server) credentials(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
-	log.Printf("issued %s to %s (agent=%q session=%q device=%s)", req.RoleArn, cert.Subject.CommonName, req.Agent, req.AgentSession, cert.Subject.SerialNumber)
+	log.Printf("issued %s to %s (agent=%q session=%q evidence=%q device=%s)", req.RoleArn, cert.Subject.CommonName, req.Agent, req.AgentSession, req.AgentEvidence, cert.Subject.SerialNumber)
 
 	// The exact shape the AWS CLI and SDKs expect from a credential_process.
 	json.NewEncoder(w).Encode(map[string]any{

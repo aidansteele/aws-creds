@@ -16,48 +16,6 @@ import (
 	"time"
 )
 
-// Environment variables that AI coding agents set in the commands they run.
-// Markers only say that an agent is present; session variables also say which
-// agent conversation (thread, session) is responsible. The first match wins.
-var knownAgents = []struct {
-	name              string
-	markers, sessions []string
-}{
-	{"amp", nil, []string{"AMP_CURRENT_THREAD_ID", "AMP_THREAD_ID", "AMP_SESSION_ID"}},
-	{"claude-code", []string{"CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"}, []string{"CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_REMOTE_SESSION_ID", "CLAUDE_CODE_BRIDGE_SESSION_ID"}},
-	{"codex", []string{"CODEX_SANDBOX"}, []string{"CODEX_THREAD_ID"}},
-	{"goose", nil, []string{"GOOSE_SESSION_ID"}},
-}
-
-// requestContext is what we tell the IdP about a credential request. Its JSON
-// encoding is also the cache key and the AEAD associated data, so credentials
-// minted for one agent session are never handed to another, nor to the
-// engineer working directly.
-type requestContext struct {
-	Agent        string `json:"agent,omitempty"` // empty when no agent was detected
-	AgentSession string `json:"agentSession,omitempty"`
-	RoleArn      string `json:"roleArn"`
-}
-
-func detect(roleArn string) requestContext {
-	c := requestContext{RoleArn: roleArn}
-	for _, agent := range knownAgents {
-		for _, name := range agent.sessions {
-			if session := os.Getenv(name); session != "" {
-				c.Agent, c.AgentSession = agent.name, session
-				return c
-			}
-		}
-		for _, name := range agent.markers {
-			if os.Getenv(name) != "" {
-				c.Agent = agent.name
-				return c
-			}
-		}
-	}
-	return c
-}
-
 func credentialProcess(idp, roleArn string) {
 	context := must(json.Marshal(detect(roleArn)))
 	hash := sha256.Sum256(context)

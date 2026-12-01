@@ -31,9 +31,12 @@ present a client certificate, so the issuer gets its own distribution without mT
    which checks all of that and issues a client certificate. The engineer saves
    it with `agent-creds complete-enrolment`.
 2. **Credential requests.** The AWS CLI runs `agent-creds credential-process`.
-   It looks for AI agents' environment variables (see
-   [cli/credentials.go](cli/credentials.go)), then calls
-   the IdP over mTLS with the role ARN and what it found.
+   It looks for AI agents' environment variables, then for an agent's
+   executable (`amp`, `claude`, `codex`, ...) among its ancestor processes (see
+   [cli/detect.go](cli/detect.go)), and calls the IdP over mTLS with the role
+   ARN and what it found. `agent_evidence` records which kind of evidence it
+   was: `env`, `process-path` (the kernel-reported executable path), or the
+   weaker `process-name`, used only when the path is unreadable.
 3. **The IdP** ([idp/main.go](idp/main.go)) reads the client certificate that
    CloudFront forwards, mints an OIDC token whose claims say who asked and
    through which agent, and immediately exchanges it with STS.
@@ -44,6 +47,7 @@ present a client certificate, so the issuer gets its own distribution without mT
    | `sub`            | `aws:OriginIdentity/Subject` (the engineer)               |
    | `agent`          | `aws:TransactionContext/IdentityProvider/agent`           |
    | `agent_session`  | `aws:TransactionContext/IdentityProvider/agent_session`   |
+   | `agent_evidence` | `aws:TransactionContext/IdentityProvider/agent_evidence`  |
    | `device_serial`  | `aws:TransactionContext/IdentityProvider/device_serial`   |
 
    `agent` and `agent_session` are left out when no agent (or no session ID) was
@@ -126,9 +130,10 @@ their real ones, and compares them byte for byte.
   `kms:Sign` on it can issue certificates. Restrict that in its key policy.
 - There is no certificate revocation. CloudFront Connection Functions with a
   KeyValueStore could reject revoked serial numbers.
-- Agent detection relies on environment variables, which a process can unset.
-  It catches agents that aren't trying to hide, which is what attribution needs;
-  it isn't a security boundary against a hostile agent.
+- Agent detection relies on environment variables, which a process can unset,
+  and executable names, which a process can avoid by renaming or re-parenting
+  itself. It catches agents that aren't trying to hide, which is what
+  attribution needs; it isn't a security boundary against a hostile agent.
 - The IdP trusts the `CloudFront-Viewer-Cert-Pem` header. Only CloudFront can
   reach the `api` endpoint, but so can any IAM principal granted
   `lambda:InvokeWebFunctionEndpoint` on it, so keep that permission tight.
