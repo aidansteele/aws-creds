@@ -1,0 +1,53 @@
+# Deploy in a second account in the same AWS organization to show that TIP
+# context follows a role session across accounts: when the IdP account's
+# agent-creds-demo role assumes this role, the new session carries the same
+# engineer, agent and agent session, for IAM policies and CloudTrail alike.
+AWSTemplateFormatVersion: "2010-09-09"
+
+Parameters:
+  SourceRoleArn: { Type: String, Description: ARN of agent-creds-demo in the IdP account }
+  Issuer: { Type: String, Description: "The IdP's issuer domain, without https://" }
+
+Resources:
+  # No sts:SetContext needed: STS carries TIP context to roles in the same organization.
+  Role:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: agent-creds-cross-account
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { AWS: !Ref SourceRoleArn }
+            Action: sts:AssumeRole
+
+  Bucket:
+    Type: AWS::S3::Bucket
+
+  # The same rule as the IdP account's demo bucket, enforced on the chained session.
+  BucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref Bucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { AWS: !GetAtt Role.Arn }
+            Action: s3:GetObject
+            Resource: !Sub ${Bucket.Arn}/shared/*
+          - Effect: Allow
+            Principal: { AWS: !GetAtt Role.Arn }
+            Action: s3:GetObject
+            Resource: !Sub ${Bucket.Arn}/humans-only/*
+            Condition:
+              StringEquals:
+                aws:OriginIdentity/Issuer: !Ref Issuer
+              # No agent claim means no agent was detected. (Null is also true when a
+              # session has no TIP context at all, which the Issuer check rules out.)
+              "Null":
+                aws:TransactionContext/IdentityProvider/agent: "true"
+
+Outputs:
+  RoleArn: { Value: !GetAtt Role.Arn }
+  Bucket: { Value: !Ref Bucket }

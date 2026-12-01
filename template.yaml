@@ -1,0 +1,279 @@
+# agent-creds: an OIDC identity provider that tells AWS whether an engineer or
+# their AI agent is behind each role session.
+#
+#   agent-creds CLI --mTLS--> idp.DOMAIN (CloudFront) --OAC (SigV4)--> Web Function "api" endpoint ----> STS
+#   STS --HTTPS--> issuer.DOMAIN (CloudFront) --> Web Function "issuer" endpoint (OIDC discovery and keys)
+#
+# STS can't present a client certificate, so the issuer needs its own
+# distribution without mTLS.
+#
+# Deploy with ./deploy.sh, which also sets up the parts CloudFormation can't yet.
+AWSTemplateFormatVersion: "2010-09-09"
+
+Parameters:
+  ArtifactBucket: { Type: String }
+  CodeVersion: { Type: String }
+  CaBundleVersion: { Type: String }
+  Domain: { Type: String, Description: "e.g. agent-creds.example.com; we use idp. and issuer. under it" }
+  HostedZoneId: { Type: AWS::Route53::HostedZone::Id, Description: The Route 53 zone that Domain is in }
+
+Resources:
+  # --- The IdP ---------------------------------------------------------------
+
+  SigningKey:
+    Type: AWS::KMS::Key
+    Properties:
+      Description: Signs agent-creds OIDC tokens
+      KeySpec: RSA_2048
+      KeyUsage: SIGN_VERIFY
+      MultiRegion: true
+      KeyPolicy:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { AWS: !Sub "arn:aws:iam::${AWS::AccountId}:root" }
+            Action: kms:*
+            Resource: "*"
+
+  FunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns: [arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole]
+      Policies:
+        - PolicyName: SignTokens
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [kms:Sign, kms:GetPublicKey]
+                Resource: !GetAtt SigningKey.Arn
+
+  Function:
+    Type: AWS::Lambda::WebFunction
+    Properties:
+      FunctionName: !Ref AWS::StackName
+
+  Revision:
+    Type: AWS::Lambda::WebFunctionRevision
+    Properties:
+      FunctionName: !Ref Function
+      BuildConfig:
+        RuntimeConfig: { Runtime: nodejs24.x }
+        CodeConfig:
+          S3Object: { Bucket: !Ref ArtifactBucket, Key: idp.zip, VersionId: !Ref CodeVersion }
+      ServiceConfig:
+        ExecutionRoleArn: !GetAtt FunctionRole.Arn
+        TimeoutSeconds: 30
+        EnvironmentVariables:
+          KEY_ID: !Ref SigningKey
+          ISSUER: !Sub https://issuer.${Domain}
+
+  # Public, because STS fetches our token signing keys from here (via issuer.DOMAIN).
+  IssuerEndpoint:
+    Type: AWS::Lambda::WebFunctionEndpoint
+    Properties:
+      FunctionName: !Ref Function
+      EndpointName: issuer
+      EndpointType: HomeRegion
+      AuthType: ApplicationManaged
+      RevisionWeights: [{ RevisionId: !GetAtt Revision.RevisionId, Weight: 100 }]
+
+  # Only CloudFront can call this one, so every request has passed mTLS.
+  ApiEndpoint:
+    Type: AWS::Lambda::WebFunctionEndpoint
+    Properties:
+      FunctionName: !Ref Function
+      EndpointName: api
+      EndpointType: HomeRegion
+      AuthType: IamAuth
+      RevisionWeights: [{ RevisionId: !GetAtt Revision.RevisionId, Weight: 100 }]
+
+  # --- CloudFront and DNS ----------------------------------------------------------
+
+  Certificate:
+    Type: AWS::CertificateManager::Certificate
+    Properties:
+      DomainName: !Sub idp.${Domain}
+      SubjectAlternativeNames: [!Sub "issuer.${Domain}"]
+      ValidationMethod: DNS
+      DomainValidationOptions:
+        - { DomainName: !Sub "idp.${Domain}", HostedZoneId: !Ref HostedZoneId }
+        - { DomainName: !Sub "issuer.${Domain}", HostedZoneId: !Ref HostedZoneId }
+
+  IssuerDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Aliases: [!Sub "issuer.${Domain}"]
+        ViewerCertificate: { AcmCertificateArn: !Ref Certificate, SslSupportMethod: sni-only, MinimumProtocolVersion: TLSv1.2_2021 }
+        Origins:
+          - Id: issuer
+            DomainName: !GetAtt IssuerEndpoint.DomainName
+            CustomOriginConfig: { OriginProtocolPolicy: https-only }
+        DefaultCacheBehavior:
+          TargetOriginId: issuer
+          ViewerProtocolPolicy: https-only
+          CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad # Managed-CachingDisabled
+
+
+  # The CA that `admin init` created. Only certificates it issued get through.
+  TrustStore:
+    Type: AWS::CloudFront::TrustStore
+    Properties:
+      Name: !Ref AWS::StackName
+      CaCertificatesBundleSource:
+        CaCertificatesBundleS3Location:
+          Bucket: !Ref ArtifactBucket
+          Key: ca.pem
+          Region: !Ref AWS::Region
+          Version: !Ref CaBundleVersion
+
+  OriginAccessControl:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Ref AWS::StackName
+        OriginAccessControlOriginType: lambda
+        SigningBehavior: always-amz-auth
+        SigningProtocol: sigv4
+
+  # Tells the IdP which client certificate was presented.
+  ForwardClientCertificate:
+    Type: AWS::CloudFront::OriginRequestPolicy
+    Properties:
+      OriginRequestPolicyConfig:
+        Name: !Sub ${AWS::StackName}-client-cert
+        HeadersConfig: { HeaderBehavior: whitelist, Headers: [CloudFront-Viewer-Cert-Pem] }
+        CookiesConfig: { CookieBehavior: none }
+        QueryStringsConfig: { QueryStringBehavior: none }
+
+  # Engineers' Macs call this one. Only certificates from our CA get through.
+  Distribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        HttpVersion: http2
+        Aliases: [!Sub "idp.${Domain}"]
+        ViewerCertificate: { AcmCertificateArn: !Ref Certificate, SslSupportMethod: sni-only, MinimumProtocolVersion: TLSv1.2_2021 }
+        ViewerMtlsConfig:
+          Mode: required
+          TrustStoreConfig: { TrustStoreId: !GetAtt TrustStore.Id }
+        Origins:
+          - Id: api
+            DomainName: !GetAtt ApiEndpoint.DomainName
+            OriginAccessControlId: !GetAtt OriginAccessControl.Id
+            CustomOriginConfig: { OriginProtocolPolicy: https-only }
+        DefaultCacheBehavior:
+          TargetOriginId: api
+          ViewerProtocolPolicy: https-only
+          AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
+          CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad # Managed-CachingDisabled
+          OriginRequestPolicyId: !Ref ForwardClientCertificate
+
+  AllowCloudFront:
+    Type: AWS::Lambda::ResourcePolicy
+    Properties:
+      ResourceArn: !GetAtt Function.FunctionArn
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: cloudfront.amazonaws.com }
+            Action: lambda:InvokeWebFunctionEndpoint
+            Resource: !GetAtt ApiEndpoint.EndpointArn
+            Condition:
+              StringEquals:
+                aws:SourceArn: !Sub arn:aws:cloudfront::${AWS::AccountId}:distribution/${Distribution}
+
+  DNS:
+    Type: AWS::Route53::RecordSetGroup
+    Properties:
+      HostedZoneId: !Ref HostedZoneId
+      RecordSets:
+        - Name: !Sub idp.${Domain}
+          Type: A
+          AliasTarget: { DNSName: !GetAtt Distribution.DomainName, HostedZoneId: Z2FDTNDATAQYW2 } # CloudFront's zone
+        - Name: !Sub issuer.${Domain}
+          Type: A
+          AliasTarget: { DNSName: !GetAtt IssuerDistribution.DomainName, HostedZoneId: Z2FDTNDATAQYW2 }
+
+  # --- IAM federation with trusted identity propagation -------------------------
+
+  # deploy.sh adds the TIP claim mappings, which CloudFormation doesn't support yet.
+  OIDCProvider:
+    Type: AWS::IAM::OIDCProvider
+    DependsOn: DNS # so the discovery document is being served
+    Properties:
+      Url: !Sub https://issuer.${Domain}
+      ClientIdList: [sts.amazonaws.com]
+
+  # --- A demo role and bucket ----------------------------------------------------
+
+  DemoRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ${AWS::StackName}-demo
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Federated: !Ref OIDCProvider }
+            Action: sts:AssumeRoleWithWebIdentity
+      # For cross-account.yaml, which shows TIP context following a role chain.
+      Policies:
+        - PolicyName: ChainToOtherAccounts
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: sts:AssumeRole
+                Resource: arn:aws:iam::*:role/agent-creds-cross-account
+                Condition:
+                  StringEquals: { aws:ResourceOrgID: "${aws:PrincipalOrgID}" }
+
+  DemoBucket:
+    Type: AWS::S3::Bucket
+
+  # Everyone using the role can read shared/, but only the engineer, working
+  # directly rather than through an AI agent, can read humans-only/.
+  DemoBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref DemoBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { AWS: !GetAtt DemoRole.Arn }
+            Action: s3:ListBucket
+            Resource: !GetAtt DemoBucket.Arn
+          - Effect: Allow
+            Principal: { AWS: !GetAtt DemoRole.Arn }
+            Action: s3:GetObject
+            Resource: !Sub ${DemoBucket.Arn}/shared/*
+          - Effect: Allow
+            Principal: { AWS: !GetAtt DemoRole.Arn }
+            Action: s3:GetObject
+            Resource: !Sub ${DemoBucket.Arn}/humans-only/*
+            Condition:
+              StringEquals:
+                aws:OriginIdentity/Issuer: !Sub issuer.${Domain}
+              # No agent claim means no agent was detected. (Null is also true when a
+              # session has no TIP context at all, which the Issuer check rules out.)
+              "Null":
+                aws:TransactionContext/IdentityProvider/agent: "true"
+
+Outputs:
+  IdpUrl: { Value: !Sub "https://idp.${Domain}" }
+  Issuer: { Value: !Sub "https://issuer.${Domain}" }
+  OIDCProviderArn: { Value: !Ref OIDCProvider }
+  DemoRoleArn: { Value: !GetAtt DemoRole.Arn }
+  DemoBucket: { Value: !Ref DemoBucket }
