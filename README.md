@@ -35,8 +35,10 @@ present a client certificate, so the issuer gets its own distribution without mT
    executable (`amp`, `claude`, `codex`, ...) among its ancestor processes (see
    [cli/detect.go](cli/detect.go)), and calls the IdP over mTLS with the role
    ARN and what it found. `agent_evidence` records which kind of evidence it
-   was: `env`, `process-path` (the kernel-reported executable path), or the
-   weaker `process-name`, used only when the path is unreadable.
+   was: `env`; `process-path` (the kernel-reported executable path);
+   `process-argv` (the script an interpreter such as node or python is
+   running, or its argv[0], for agents installed from npm or pip); or the
+   weakest, `process-name`, used only when the path is unreadable.
 3. **The IdP** ([idp/main.go](idp/main.go)) reads the client certificate that
    CloudFront forwards, mints an OIDC token whose claims say who asked and
    through which agent, and immediately exchanges it with STS.
