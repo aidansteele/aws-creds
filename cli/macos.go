@@ -6,6 +6,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -21,13 +22,15 @@ var (
 
 	// Security.framework: https://developer.apple.com/documentation/security/seckey
 	secKeyCreateRandomKey            func(attrs objc.ID, err *objc.ID) objc.ID
-	secKeyCreateWithData             func(data, attrs objc.ID, err *objc.ID) objc.ID
-	secKeyCopyAttributes             func(key objc.ID) objc.ID
 	secKeyCopyPublicKey              func(key objc.ID) objc.ID
 	secKeyCopyExternalRepresentation func(key objc.ID, err *objc.ID) objc.ID
 	secKeyCreateSignature            func(key, algorithm, digest objc.ID, err *objc.ID) objc.ID
 	secKeyCreateEncryptedData        func(key, algorithm, plaintext objc.ID, err *objc.ID) objc.ID
 	secKeyCreateDecryptedData        func(key, algorithm, ciphertext objc.ID, err *objc.ID) objc.ID
+	secItemCopyMatching              func(query objc.ID, result *objc.ID) int32
+	secItemDelete                    func(query objc.ID) int32
+	secCopyErrorMessageString        func(status int32, reserved uintptr) objc.ID
+	secAccessControlCreateWithFlags  func(allocator uintptr, protection objc.ID, flags uintptr, err *objc.ID) objc.ID
 
 	// IOKit, for the Mac's serial number.
 	ioServiceMatching               func(name string) objc.ID
@@ -40,13 +43,15 @@ var (
 
 func init() {
 	purego.RegisterLibFunc(&secKeyCreateRandomKey, security, "SecKeyCreateRandomKey")
-	purego.RegisterLibFunc(&secKeyCreateWithData, security, "SecKeyCreateWithData")
-	purego.RegisterLibFunc(&secKeyCopyAttributes, security, "SecKeyCopyAttributes")
 	purego.RegisterLibFunc(&secKeyCopyPublicKey, security, "SecKeyCopyPublicKey")
 	purego.RegisterLibFunc(&secKeyCopyExternalRepresentation, security, "SecKeyCopyExternalRepresentation")
 	purego.RegisterLibFunc(&secKeyCreateSignature, security, "SecKeyCreateSignature")
 	purego.RegisterLibFunc(&secKeyCreateEncryptedData, security, "SecKeyCreateEncryptedData")
 	purego.RegisterLibFunc(&secKeyCreateDecryptedData, security, "SecKeyCreateDecryptedData")
+	purego.RegisterLibFunc(&secItemCopyMatching, security, "SecItemCopyMatching")
+	purego.RegisterLibFunc(&secItemDelete, security, "SecItemDelete")
+	purego.RegisterLibFunc(&secCopyErrorMessageString, security, "SecCopyErrorMessageString")
+	purego.RegisterLibFunc(&secAccessControlCreateWithFlags, security, "SecAccessControlCreateWithFlags")
 	purego.RegisterLibFunc(&ioServiceMatching, iokit, "IOServiceMatching")
 	purego.RegisterLibFunc(&ioServiceGetMatchingService, iokit, "IOServiceGetMatchingService")
 	purego.RegisterLibFunc(&ioRegistryEntryCreateCFProperty, iokit, "IORegistryEntryCreateCFProperty")
@@ -118,6 +123,17 @@ func goString(s objc.ID) string { return objc.Send[string](s, sel("UTF8String"))
 
 func nsNumber(n int) objc.ID {
 	return objc.ID(objc.GetClass("NSNumber")).Send(sel("numberWithInt:"), n)
+}
+
+func nsBool(b bool) objc.ID {
+	return objc.ID(objc.GetClass("NSNumber")).Send(sel("numberWithBool:"), b)
+}
+
+func secStatusError(status int32) error {
+	if msg := secCopyErrorMessageString(status, 0); msg != 0 {
+		return fmt.Errorf("keychain error %d: %s", status, goString(msg))
+	}
+	return fmt.Errorf("keychain error %d", status)
 }
 
 // nsDictionary builds a dictionary from alternating keys and values.

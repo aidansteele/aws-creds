@@ -19,7 +19,7 @@ const usage = `usage:
   agent-creds complete-enrolment CERT.pem     save the certificate the admin issued
   agent-creds credential-process -idp URL -role-arn ARN`
 
-// Where agent-creds keeps its key handles, certificate and credential cache.
+// Where agent-creds keeps its certificate and credential cache.
 var home = filepath.Join(os.Getenv("HOME"), ".agent-creds")
 
 func main() {

@@ -5,6 +5,7 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -13,37 +14,89 @@ import (
 	"github.com/ebitengine/purego/objc"
 )
 
-// enclaveKey is a P-256 key in the Secure Enclave. Its private half never
-// leaves the Secure Enclave: the file on disk holds an opaque handle that only
-// this Mac's Secure Enclave can use. It's a crypto.Signer, so crypto/tls can
+const (
+	errSecSuccess      int32 = 0
+	errSecItemNotFound int32 = -25300
+
+	kSecAccessControlPrivateKeyUsage uintptr = 1 << 30
+)
+
+// enclaveKey is a P-256 key in the Secure Enclave stored in the macOS Data
+// Protection Keychain. Its private half never leaves the Secure Enclave, and
+// macOS restricts keychain access to binaries signed with this app's
+// application-identifier entitlement. It's a crypto.Signer, so crypto/tls can
 // use it for the mTLS handshake directly.
 type enclaveKey struct {
 	ref objc.ID // SecKeyRef
 	pub *ecdsa.PublicKey
 }
 
-func createEnclaveKey(path string) *enclaveKey {
+func keychainQuery(tag string) objc.ID {
+	return nsDictionary(
+		secConst("kSecClass"), secConst("kSecClassKey"),
+		secConst("kSecAttrKeyType"), secConst("kSecAttrKeyTypeECSECPrimeRandom"),
+		secConst("kSecAttrKeyClass"), secConst("kSecAttrKeyClassPrivate"),
+		secConst("kSecAttrTokenID"), secConst("kSecAttrTokenIDSecureEnclave"),
+		secConst("kSecAttrApplicationTag"), nsData([]byte(tag)),
+		secConst("kSecUseDataProtectionKeychain"), nsBool(true),
+	)
+}
+
+func deleteEnclaveKey(tag string) {
+	if status := secItemDelete(keychainQuery(tag)); status != errSecSuccess && status != errSecItemNotFound {
+		panic(secStatusError(status))
+	}
+}
+
+func createEnclaveKey(tag string) *enclaveKey {
+	deleteEnclaveKey(tag)
 	var e objc.ID
+	access := secCall(secAccessControlCreateWithFlags(
+		0,
+		secConst("kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly"),
+		kSecAccessControlPrivateKeyUsage,
+		&e,
+	), e)
 	ref := secCall(secKeyCreateRandomKey(nsDictionary(
 		secConst("kSecAttrKeyType"), secConst("kSecAttrKeyTypeECSECPrimeRandom"),
 		secConst("kSecAttrKeySizeInBits"), nsNumber(256),
 		secConst("kSecAttrTokenID"), secConst("kSecAttrTokenIDSecureEnclave"),
-		// Not in the keychain: we keep the handle ourselves.
-		secConst("kSecPrivateKeyAttrs"), nsDictionary(secConst("kSecAttrIsPermanent"), objc.ID(objc.GetClass("NSNumber")).Send(sel("numberWithBool:"), false)),
+		secConst("kSecUseDataProtectionKeychain"), nsBool(true),
+		secConst("kSecPrivateKeyAttrs"), nsDictionary(
+			secConst("kSecAttrIsPermanent"), nsBool(true),
+			secConst("kSecAttrApplicationTag"), nsData([]byte(tag)),
+			secConst("kSecAttrAccessControl"), access,
+		),
 	), &e), e)
-	writeFile(path, goBytes(secKeyCopyAttributes(ref).Send(sel("objectForKey:"), nsString("toid"))))
 	return wrapKey(ref)
 }
 
-func loadEnclaveKey(path string) *enclaveKey {
-	var e objc.ID
-	ref := secCall(secKeyCreateWithData(nsData(nil), nsDictionary(
-		secConst("kSecAttrKeyType"), secConst("kSecAttrKeyTypeECSECPrimeRandom"),
-		secConst("kSecAttrKeyClass"), secConst("kSecAttrKeyClassPrivate"),
-		secConst("kSecAttrTokenID"), secConst("kSecAttrTokenIDSecureEnclave"),
-		nsString("toid"), nsData(must(os.ReadFile(path))),
-	), &e), e)
-	return wrapKey(ref)
+func findEnclaveKey(tag string) *enclaveKey {
+	q := keychainQuery(tag)
+	q.Send(sel("setObject:forKey:"), nsBool(true), secConst("kSecReturnRef"))
+	var ref objc.ID
+	switch status := secItemCopyMatching(q, &ref); status {
+	case errSecSuccess:
+		return wrapKey(ref)
+	case errSecItemNotFound:
+		return nil
+	default:
+		panic(secStatusError(status))
+	}
+}
+
+func loadEnclaveKey(tag string) *enclaveKey {
+	if k := findEnclaveKey(tag); k != nil {
+		return k
+	}
+	panic(fmt.Errorf("key %q not found in keychain (run agent-creds enrol first)", tag))
+}
+
+func loadOrCreateEnclaveKey(tag string) *enclaveKey {
+	if k := findEnclaveKey(tag); k != nil {
+		return k
+	}
+	return createEnclaveKey(tag)
 }
 
 func wrapKey(ref objc.ID) *enclaveKey {

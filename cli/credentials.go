@@ -16,17 +16,13 @@ import (
 	"time"
 )
 
+const cacheKeyTag = "com.awscyy.agentcreds.cache"
+
 func credentialProcess(idp, roleArn string) {
 	context := must(json.Marshal(detect(roleArn)))
 	hash := sha256.Sum256(context)
 	cacheFile := filepath.Join(home, "cache", hex.EncodeToString(hash[:]))
-	cacheKeyFile := filepath.Join(home, "cache.key")
-	var cacheKey *enclaveKey
-	if _, err := os.Stat(cacheKeyFile); err == nil {
-		cacheKey = loadEnclaveKey(cacheKeyFile)
-	} else {
-		cacheKey = createEnclaveKey(cacheKeyFile)
-	}
+	cacheKey := loadOrCreateEnclaveKey(cacheKeyTag)
 
 	if sealed, err := os.ReadFile(cacheFile); err == nil {
 		if credentials := cacheKey.open(sealed, context); credentials != nil && !expiringSoon(credentials) {
@@ -48,7 +44,7 @@ func fetch(idp string, context []byte) []byte {
 	}
 	block, _ := pem.Decode(certPEM)
 	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{
-		Certificates: []tls.Certificate{{Certificate: [][]byte{block.Bytes}, PrivateKey: loadEnclaveKey(tlsKeyFile)}},
+		Certificates: []tls.Certificate{{Certificate: [][]byte{block.Bytes}, PrivateKey: loadEnclaveKey(tlsKeyTag)}},
 	}}}
 
 	resp := must(client.Post(strings.TrimSuffix(idp, "/")+"/credentials", "application/json", bytes.NewReader(context)))

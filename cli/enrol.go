@@ -14,10 +14,9 @@ import (
 	"github.com/ebitengine/purego/objc"
 )
 
-var (
-	tlsKeyFile  = filepath.Join(home, "tls.key")
-	tlsCertFile = filepath.Join(home, "tls.crt")
-)
+const tlsKeyTag = "com.awscyy.agentcreds.tls"
+
+var tlsCertFile = filepath.Join(home, "tls.crt")
 
 // The enrolment request, which plays the part of a CSR. admin/main.go, which
 // checks it, has the same types and explains what each field proves.
@@ -35,7 +34,7 @@ type enrolmentInfo struct {
 }
 
 func enrol(user string) {
-	key := createEnclaveKey(tlsKeyFile)
+	key := createEnclaveKey(tlsKeyTag)
 	info := must(json.Marshal(enrolmentInfo{User: user, Serial: serialNumber(), PublicKey: must(x509.MarshalPKIXPublicKey(key.Public()))}))
 	digest := sha256.Sum256(info)
 	keyID, attestation := appAttest(info)
@@ -64,7 +63,7 @@ func completeEnrolment(certPath string) {
 		panic(errors.New("no certificate in " + certPath))
 	}
 	cert := must(x509.ParseCertificate(block.Bytes))
-	if !loadEnclaveKey(tlsKeyFile).pub.Equal(cert.PublicKey) {
+	if !loadEnclaveKey(tlsKeyTag).pub.Equal(cert.PublicKey) {
 		panic(errors.New("that certificate is not for this Mac's enrolment key"))
 	}
 	writeFile(tlsCertFile, certPEM)
