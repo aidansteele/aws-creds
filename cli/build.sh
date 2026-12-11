@@ -13,7 +13,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 APP=build/agent-creds.app
 
-build() { CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -buildvcs=false -o "$1" ./cli; }
+# -macsdk: App Attest only reports the app's validation category (which tells
+# our signed app from an ad hoc copy) to apps built with the macOS 27 SDK or
+# later. Go's linker records an older SDK version unless told otherwise.
+build() { CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -buildvcs=false -ldflags=-macsdk=27.0 -o "$1" ./cli; }
 
 case "${1:-}" in
 "" | sign)
